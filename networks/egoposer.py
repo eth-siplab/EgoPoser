@@ -13,7 +13,7 @@ import torch
 import torch.nn as nn
 
 class AvatarNet(nn.Module):
-    def __init__(self, input_dim, num_layer, embed_dim, nhead, spatial_normalization, shape_estimation=False):
+    def __init__(self, input_dim, num_layer, embed_dim, nhead, spatial_normalization, shape_estimation=False, mask_hand_deltas=False):
         super(AvatarNet, self).__init__()
 
         self.linear_embedding = nn.Linear(input_dim,embed_dim)
@@ -40,6 +40,7 @@ class AvatarNet(nn.Module):
             ) if shape_estimation else None
         
         self.spatial_normalization = spatial_normalization
+        self.mask_hand_deltas = mask_hand_deltas    # also mask the temporal normalization features of untracked hands
 
 
     def input_masking(self, input_tensor, fov_l, fov_r):
@@ -81,6 +82,11 @@ class AvatarNet(nn.Module):
         delta_0 = input_tensor[...,36:38] - input_tensor[...,[0],36:38]
         delta_1 = input_tensor[...,39:41] - input_tensor[...,[0],39:41]
         delta_2 = input_tensor[...,42:44] - input_tensor[...,[0],42:44]
+
+        if self.mask_hand_deltas:
+            # hand deltas are relative to the first frame of the window, so they are only valid if the hand is tracked in both frames
+            delta_1 = delta_1.masked_fill(~(fov_l & fov_l[:,[0]]).unsqueeze(-1).to(delta_1.device), 0)
+            delta_2 = delta_2.masked_fill(~(fov_r & fov_r[:,[0]]).unsqueeze(-1).to(delta_2.device), 0)
 
         input_tensor = torch.cat([input_tensor, delta_0, delta_1, delta_2],dim=-1)
 

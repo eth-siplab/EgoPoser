@@ -110,7 +110,7 @@ def main(yaml_path='options/train_egoposer.yaml'):
         for i, train_data in enumerate(train_loader):
 
             current_step += 1
-            model.feed_data(train_data)
+            model.feed_data(train_data, last_frame_only=True)    # the offline model uses all frames
             model.optimize_parameters(current_step)
             model.update_learning_rate(current_step)
 
@@ -135,6 +135,12 @@ def main(yaml_path='options/train_egoposer.yaml'):
             if current_step % opt['train']['checkpoint_test'] == 0:
                 test(model, test_loader, opt, logger,current_step)
 
+            if opt['train'].get('max_iter') and current_step >= opt['train']['max_iter']:
+                break
+        else:
+            continue
+        break
+
     logger.info('Saving the final model.')
     model.save('latest')
     logger.info('End of training.')
@@ -151,6 +157,13 @@ def test(model, test_loader, opt, logger, current_step):
     rot_error = []
     pos_error = []
     vel_error = []
+    pos_error_upper = []
+    pos_error_lower = []
+
+    upper_joint_idx = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21]    # neck, collars, head, shoulders, elbows, wrists
+    lower_joint_idx = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]       # pelvis, hips, spine, knees, ankles, feet
+    window_size = opt['datasets']['test']['window_size']
+    fps = opt['datasets']['test']['fps'] if opt['datasets']['test']['fps'] else 60
 
     for index, test_data in enumerate(tqdm(test_loader)):
 
@@ -163,7 +176,7 @@ def test(model, test_loader, opt, logger, current_step):
         model.feed_data(test_data)
         frame_length = model.sparse.shape[1]
 
-        if frame_length<=80:
+        if frame_length<=window_size:
             continue
 
         model.test()
@@ -200,16 +213,19 @@ def test(model, test_loader, opt, logger, current_step):
         predicted_angle = predicted_angle.reshape(body_parms_pred['pose_body'].shape[0],-1,3)                    
         gt_angle = gt_angle.reshape(body_parms_gt['pose_body'].shape[0],-1,3)
 
-        gt_velocity = (gt_position[1:,...] - gt_position[:-1,...])*60
-        predicted_velocity = (predicted_position[1:,...] - predicted_position[:-1,...])*60
+        gt_velocity = (gt_position[1:,...] - gt_position[:-1,...])*fps
+        predicted_velocity = (predicted_position[1:,...] - predicted_position[:-1,...])*fps
 
         rot_error_ = torch.mean(torch.absolute(gt_angle-predicted_angle))
-        pos_error_ = torch.mean(torch.sqrt(torch.sum(torch.square(gt_position-predicted_position),axis=-1)))
+        joint_pos_error = torch.sqrt(torch.sum(torch.square(gt_position-predicted_position),axis=-1))
+        pos_error_ = torch.mean(joint_pos_error)
         vel_error_ = torch.mean(torch.sqrt(torch.sum(torch.square(gt_velocity-predicted_velocity),axis=-1)))
 
         rot_error.append(rot_error_)
         pos_error.append(pos_error_)
         vel_error.append(vel_error_)
+        pos_error_upper.append(torch.mean(joint_pos_error[:,upper_joint_idx]))
+        pos_error_lower.append(torch.mean(joint_pos_error[:,lower_joint_idx]))
 
         if opt['print_all']:
             logger.info("testing the sample {}/{}".format(index, len(test_loader)))
@@ -222,10 +238,13 @@ def test(model, test_loader, opt, logger, current_step):
     rot_error = sum(rot_error)/len(rot_error)
     pos_error = sum(pos_error)/len(pos_error)
     vel_error = sum(vel_error)/len(vel_error)
+    pos_error_upper = sum(pos_error_upper)/len(pos_error_upper)
+    pos_error_lower = sum(pos_error_lower)/len(pos_error_lower)
 
 
     # testing log
-    logger.info('Iter:{:8,d}, Average rotational error [degree]: {:<.5f}, Average positional error [cm]: {:<.5f}, Average velocity error [cm/s]: {:<.5f} \n'.format(current_step,rot_error*57.2958, pos_error*100, vel_error*100))
+    logger.info('Iter:{:8,d}, Average rotational error [degree]: {:<.5f}, Average positional error [cm]: {:<.5f}, Average velocity error [cm/s]: {:<.5f}'.format(current_step,rot_error*57.2958, pos_error*100, vel_error*100))
+    logger.info('Iter:{:8,d}, Upper/lower body positional error [cm]: {:<.5f}/{:<.5f} \n'.format(current_step, pos_error_upper*100, pos_error_lower*100))
 
 
 if __name__ == '__main__':

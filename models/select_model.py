@@ -19,6 +19,8 @@ def define_Model(opt):
         from model_avatarposer import ModelEgoPoser as M
     elif model == 'egoposer':  # two inputs: L, C
         from model_egoposer import ModelEgoPoser as M
+    elif model == 'egoposer_offline':  # predicts all frames of the window
+        from model_egoposer_offline import ModelEgoPoserOffline as M
     else:
         raise NotImplementedError('Model [{:s}] is not defined.'.format(model))
 
@@ -73,10 +75,13 @@ def define_bm(opt):
     for subject_gender in gender_list:
         bm_fname = os.path.join(smpl_path, 'body_models/smplh/{}/model.npz'.format(subject_gender))
         dmpl_fname = os.path.join(smpl_path, 'body_models/dmpls/{}/model.npz'.format(subject_gender))
+        if not os.path.exists(bm_fname):    # e.g. only the neutral model is needed for Nymeria
+            continue
         num_betas = 16 # number of body parameters
-        num_dmpls = 8 # number of DMPL parameters
+        num_dmpls = 8 if os.path.exists(dmpl_fname) else None # number of DMPL parameters, optional
         body_model = BodyModel(bm_fname=bm_fname, num_betas=num_betas, num_dmpls=num_dmpls, dmpl_fname=dmpl_fname).to(device)
         body_model_dict[subject_gender] = body_model
+    assert opt_bm['default_gender'] in body_model_dict, 'SMPL-H model not found: {}'.format(os.path.join(smpl_path, 'body_models/smplh/{}/model.npz'.format(opt_bm['default_gender'])))
     return body_model_dict
 
 """

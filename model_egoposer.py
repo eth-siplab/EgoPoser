@@ -9,6 +9,7 @@
 # Department of Computer Science, ETH Zurich
 '''
 from collections import OrderedDict
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.optim import lr_scheduler
@@ -17,7 +18,24 @@ from models.select_model import define_net, define_bm
 from models.model_base import ModelBase
 from utils.utils_regularizers import regularizer_orth, regularizer_clip
 from utils import utils_transform
+from human_body_prior.body_model.lbs import batch_rodrigues, batch_rigid_transform
 from IPython import embed
+
+def one_euro_filter(x, fps, min_cutoff=1.0, beta=0.0, d_cutoff=1.0):
+    # causal One Euro filter (Casiez et al., CHI 2012) along the first axis of x (T, D): the cutoff frequency grows with
+    # the filtered speed, so slow motion is smoothed strongly and fast motion keeps a small lag
+    def alpha(cutoff):
+        return 1.0 / (1.0 + fps / (2*np.pi*cutoff))
+    y = np.empty_like(x)
+    y[0] = x[0]
+    dy = np.zeros_like(x[0])
+    alpha_d = alpha(d_cutoff)
+    for t in range(1, len(x)):
+        dy = alpha_d * (x[t]-y[t-1]) * fps + (1-alpha_d) * dy
+        a = alpha(min_cutoff + beta*np.abs(dy))
+        y[t] = a * x[t] + (1-a) * y[t-1]
+    return y
+
 
 class ModelEgoPoser(ModelBase):
     """Train with pixel loss"""
@@ -132,7 +150,7 @@ class ModelEgoPoser(ModelBase):
     # ----------------------------------------
     # feed L/H data
     # ----------------------------------------
-    def feed_data(self, data):
+    def feed_data(self, data, last_frame_only=False):
 
         self.sparse = data['sparse'].to(self.device)
         self.head_trans4x4_global = data['head_trans4x4_global'].to(self.device)
@@ -140,7 +158,13 @@ class ModelEgoPoser(ModelBase):
         self.GT_joint_rotation = data['poses_gt'][...,6:].to(self.device)
         self.GT_pos_root = data['root_trans'].to(self.device)
         self.GT_betas = data['betas_gt'].to(self.device) if 'betas_gt' in data else None
-        self.GT_joint_position = self.fk(body_model=self.bm, global_orientation=self.GT_global_orientation, joint_rotation=self.GT_joint_rotation, betas=self.GT_betas)
+        if last_frame_only:
+            # the training loss only uses the last frame of each window, so skip the forward kinematics of the others
+            bs = self.GT_global_orientation.shape[0]
+            self.GT_joint_position = self.fk(body_model=self.bm, global_orientation=self.GT_global_orientation[:,-1:], joint_rotation=self.GT_joint_rotation[:,-1:],
+                                             betas=self.GT_betas[:,-1:] if self.GT_betas is not None else None).reshape(bs, 1, -1, 3)
+        else:
+            self.GT_joint_position = self.fk(body_model=self.bm, global_orientation=self.GT_global_orientation, joint_rotation=self.GT_joint_rotation, betas=self.GT_betas)
 
         self.fov_l = data['fov_l']
         self.fov_r = data['fov_r']
@@ -155,7 +179,9 @@ class ModelEgoPoser(ModelBase):
         self.E_global_orientation = output['root_orient']
         self.E_joint_rotation = output['pose_body']
         self.E_betas = output['betas']
-        self.E_joint_position = self.fk(body_model=self.bm, global_orientation=self.E_global_orientation, joint_rotation=self.E_joint_rotation, betas=self.E_betas)
+        # without shape estimation, use the GT shape (if given) so that predicted and GT joints share the same body
+        betas = self.E_betas if self.E_betas is not None else (self.GT_betas[:,-1] if self.GT_betas is not None else None)
+        self.E_joint_position = self.fk(body_model=self.bm, global_orientation=self.E_global_orientation, joint_rotation=self.E_joint_rotation, betas=betas)
 
     # ----------------------------------------
     # update parameters and get loss
@@ -226,6 +252,7 @@ class ModelEgoPoser(ModelBase):
 
                 E_global_orientation_list = []  
                 E_joint_rotation_list = []      
+                E_betas_list = []
 
                 for idx_batch in range(num_batch):
                     self.sparse_segment = self.sparse[test_batch *idx_batch:test_batch * (idx_batch+1)+self.window_size-1]
@@ -256,21 +283,32 @@ class ModelEgoPoser(ModelBase):
 
                     E_global_orientation_list.append(E_global_orientation_current)
                     E_joint_rotation_list.append(E_joint_rotation_current)
+                    if output['betas'] is not None:
+                        E_betas_list.append(output['betas'])
                 
                 E_global_orientation_tensor = torch.cat(E_global_orientation_list, dim=0)
                 E_joint_rotation_tensor = torch.cat(E_joint_rotation_list, dim=0)
 
             self.E = torch.cat([E_global_orientation_tensor, E_joint_rotation_tensor],dim=-1).to(self.device).squeeze()
+            smoothing = self.opt['datasets']['test'].get('smoothing')
+            if smoothing:
+                # optional causal smoothing of the per-frame 6D rotations against jitter, e.g. from intermittent hand input;
+                # the filtered 6D is orthonormalized again (Gram-Schmidt)
+                fps = self.opt['datasets']['test'].get('fps') or 60
+                E = torch.from_numpy(one_euro_filter(self.E.cpu().numpy(), fps, **smoothing)).to(self.device).float()
+                self.E = utils_transform.bgs(E.reshape(-1,6)).permute(0,2,1)[:,:2].reshape(E.shape)
             predicted_angle = utils_transform.sixd2aa(self.E[:,:132].reshape(-1,6).detach()).reshape(self.E[:,:132].shape[0],-1).float()
+            # body shape: estimated if shape_estimation is true, otherwise the GT shape if given, otherwise the mean shape
+            self.predicted_betas = torch.cat(E_betas_list, dim=0).float() if E_betas_list else None
+            betas = self.predicted_betas
+            if betas is None and self.GT_betas is not None:
+                betas = self.GT_betas.squeeze(0)[init_frame:].float()
             t_head2world = self.head_trans4x4_global[:,:3,3][init_frame:]
-            body_pose_local=self.bm(**{'pose_body':predicted_angle[...,3:66], 'root_orient':predicted_angle[...,:3]})
-            t_head2root = body_pose_local.Jtr[:,15,:]
+            t_head2root = self.body_model_joints(self.bm, pose_body=predicted_angle[...,3:66], root_orient=predicted_angle[...,:3], betas=betas)[:,15,:]
             t_root2world = -t_head2root+t_head2world
             self.predicted_translation = t_root2world
-            self.predicted_body=self.bm(**{'pose_body':predicted_angle[...,3:66], 'root_orient':predicted_angle[...,:3], 'trans': self.predicted_translation}) 
 
-
-            self.predicted_position = self.predicted_body.Jtr[:,:22,:]
+            self.predicted_position = self.body_model_joints(self.bm, pose_body=predicted_angle[...,3:66], root_orient=predicted_angle[...,:3], trans=self.predicted_translation, betas=betas)
             self.predicted_angle = predicted_angle
 
 
@@ -293,8 +331,9 @@ class ModelEgoPoser(ModelBase):
         body_parms['pose_body'] = self.predicted_angle[...,3:66]
         body_parms['root_orient'] = self.predicted_angle[...,:3]
         body_parms['trans'] = self.predicted_translation
-        body_parms['position'] = self.predicted_position       
-        body_parms['body'] = self.predicted_body
+        body_parms['position'] = self.predicted_position
+        if self.predicted_betas is not None:
+            body_parms['betas'] = self.predicted_betas
 
         return body_parms
 
@@ -308,7 +347,6 @@ class ModelEgoPoser(ModelBase):
         joint_position = self.GT_joint_position + self.GT_pos_root.squeeze().unsqueeze(1)
         joint_position[...,:2]+=self.offset
         body_parms['position'] = joint_position[init_frame:]
-        body_parms['body'] = self.bm(**{k:v for k,v in body_parms.items() if k in  ['pose_body', 'trans', 'root_orient']})
         body_parms['fov_l'] = self.fov_l[:,init_frame:]
         body_parms['fov_r'] = self.fov_r[:,init_frame:]
         return body_parms
@@ -361,6 +399,23 @@ class ModelEgoPoser(ModelBase):
 
         if betas is not None:
             betas = betas.reshape(-1,16).float()
-        body_pose = body_model(**{'pose_body':joint_rotation, 'root_orient':global_orientation, 'trans': trans, 'betas':betas})
-        joint_position = body_pose.Jtr[...,:22,:].reshape(bs,len_seq,-1,3).squeeze()
+        joint_position = self.body_model_joints(body_model, pose_body=joint_rotation, root_orient=global_orientation, trans=trans, betas=betas)
+        joint_position = joint_position.reshape(bs,len_seq,-1,3).squeeze()
         return joint_position
+
+    # ----------------------------------------
+    # body joint positions of the SMPL-H model
+    # ----------------------------------------
+    def body_model_joints(self, body_model, root_orient, pose_body, trans=None, betas=None):
+        # same as body_model(...).Jtr[:,:22] (without DMPLs), but without the mesh: the body joints only depend on the shaped
+        # rest joints and the kinematic chain of the first 22 joints, so the blend shapes and skinning of the 6890 vertices
+        # (which dominated the training time) are skipped
+        num_frames = root_orient.shape[0]
+        J_regressor = body_model.J_regressor[:22]
+        joints_rest = torch.matmul(J_regressor, body_model.init_v_template[0]).expand(num_frames, -1, -1)
+        if betas is not None:
+            joints_shapedirs = torch.einsum('jv,vcb->jcb', J_regressor, body_model.shapedirs)
+            joints_rest = joints_rest + torch.einsum('jcb,nb->njc', joints_shapedirs, betas)
+        rotations = batch_rodrigues(torch.cat([root_orient, pose_body], dim=-1).reshape(-1,3)).reshape(num_frames, -1, 3, 3)
+        joint_position, _ = batch_rigid_transform(rotations, joints_rest, body_model.kintree_table[0,:22].long())
+        return joint_position + trans.unsqueeze(1) if trans is not None else joint_position

@@ -1,0 +1,102 @@
+task: egoposer_nymeria_wilor
+gpu_ids:
+  - 0
+model: egoposer
+test_mode: true       # true for testing, false for training
+test_small: false
+test_keywords: 20231004_s1_ashley_reyes_act3_rvrs3d # keywords for testing, work when test_small is true
+pretrained_model: model_zoo/egoposer_nymeria_wilor.pth
+init_iter: false #false #110000
+print_all: false
+save:
+  save_animation: false
+  save_smpl: false
+net:
+  network_name: egoposer
+  network_arguments:
+    num_layer: 3
+    input_dim: 60
+    embed_dim: 256
+    nhead: 8
+    spatial_normalization: true    # true for indoor (e.g., AMASS) and false for outdoor large-scenes (e.g., HPS)
+    shape_estimation: false     # true for shape estimation, false for using the GT shape
+    mask_hand_deltas: true      # also mask the temporal normalization features of untracked hands
+  init_type: kaiming_normal
+  init_bn_type: uniform
+  init_gain: 0.2
+datasets:
+  train:
+    name: train_dataset
+    dataset_type: nymeria
+    dataroot:
+      - ./dataset/nymeria_extracted/train
+    split_file: ./data_split/nymeria/egoexo_nymeria_split.json
+    split: train
+    input_source: wilor    # head pose from the Aria glasses, wrist poses from vision-based hand tracking
+    hand_tracking_file: wearer_hands_wilor.npz
+    dataloader_shuffle: true
+    dataloader_num_workers: 4
+    dataloader_batch_size: 64
+    num_input: 3
+    full_hand_visibility: true    # when set to true, the fov values below will be ignored (always ignored for wilor)
+    fov_h: 120
+    fov_v: 120
+    window_size: 80
+    offset: 0
+    sample_stride: 1    # Nymeria is extracted at 30 fps, do not subsample
+    fps: 30
+  test:
+    name: test_dataset
+    dataset_type: nymeria
+    dataroot:
+      - ./dataset/nymeria_extracted/test
+    split_file: ./data_split/nymeria/egoexo_nymeria_split.json
+    split: test
+    input_source: wilor
+    hand_tracking_file: wearer_hands_wilor.npz
+    dataloader_batch_size: 1
+    num_input: 3
+    full_hand_visibility: true
+    fov_h: 120
+    fov_v: 120
+    window_size: 80
+    test_batch: 1000
+    offset: 0
+    sample_stride: 1
+    fps: 30
+    smoothing:    # causal One Euro filter of the predicted rotations against jitter from the intermittent hand input (chosen on the val split)
+      min_cutoff: 2.0
+      beta: 0.5
+body_model:
+  smpl_path: support_data/
+  default_gender: neutral
+merge_bn: true
+merge_bn_startpoint: 400000
+path:
+  root: results
+  pretrained_net: null
+support_dir: support_data/
+train:
+  param_strict: false
+  lossfn_type: l1
+  global_orientation_weight: 0.02
+  joint_rotation_weight: 1
+  joint_position_weight: 1
+  shape_weight: 0.01
+  optimizer_type: adam
+  optimizer_lr: 0.0001
+  optimizer_clipgrad: null
+  scheduler_type: MultiStepLR
+  scheduler_milestones:
+    - 200000
+    - 400000
+    - 600000
+    - 800000
+    - 1000000
+    - 1200000
+  scheduler_gamma: 0.5
+  regularizer_orthstep: null
+  regularizer_clipstep: null
+  checkpoint_test: 10000
+  checkpoint_save: 10000
+  checkpoint_print: 500

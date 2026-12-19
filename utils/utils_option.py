@@ -47,6 +47,7 @@ def parse(opt_path, is_train=True):
     for phase, dataset in opt['datasets'].items():
         phase = phase.split('_')[0]
         dataset['phase'] = phase
+        dataset['shape_estimation'] = opt['net']['network_arguments'].get('shape_estimation', False)
         if 'dataroot_H' in dataset and dataset['dataroot_H'] is not None:
             dataset['dataroot_H'] = os.path.expanduser(dataset['dataroot_H'])
         if 'dataroot_L' in dataset and dataset['dataroot_L'] is not None:

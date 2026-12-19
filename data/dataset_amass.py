@@ -68,7 +68,7 @@ class AMASS_Dataset(Dataset):
 
         if self.opt['phase'] == 'train':
             while data['rotation_local_full_gt_list'].shape[0] <= self.window_size:
-                idx = random.randint(0,idx)
+                idx = random.randint(0,len(self.filename_list)-1)
                 filename = self.filename_list[idx]
                 with open(filename, 'rb') as f:
                     data = pickle.load(f)
@@ -105,9 +105,8 @@ class AMASS_Dataset(Dataset):
                 righthand_in_fov = torch.ones(righthand_in_fov.shape, dtype=torch.bool)  # disable fov
 
 
-            return {'sparse': input_hmd[::self.sample_stride],
+            sample = {'sparse': input_hmd[::self.sample_stride],
                     'poses_gt': output_gt[::self.sample_stride],
-#                    'betas_gt': np.repeat(betas[::self.sample_stride][np.newaxis], repeats=self.window_size, axis=0),
                     'fov_l':lefthand_in_fov[::self.sample_stride],
                     'fov_r':  righthand_in_fov[::self.sample_stride],
                     'head_trans4x4_global':head_global_trans_list[[frame + self.window_size -1],...],
@@ -115,6 +114,9 @@ class AMASS_Dataset(Dataset):
                     'offset': self.offset,
                     'filename': filename
                     }
+            if self.opt.get('shape_estimation'):    # GT body shape for training the shape estimation
+                sample['betas_gt'] = np.repeat(betas[np.newaxis,:16].astype(np.float32), repeats=sample['sparse'].shape[0], axis=0)
+            return sample
 
         else:
 
@@ -144,9 +146,8 @@ class AMASS_Dataset(Dataset):
                 righthand_in_fov = torch.ones(righthand_in_fov.shape, dtype=torch.bool) 
 
 
-            return {'sparse': input_hmd,
+            sample = {'sparse': input_hmd,
                     'poses_gt': output_gt,
-#                    'betas_gt': np.repeat(betas[np.newaxis], repeats=input_hmd.shape[0], axis=0),
                     'fov_l':lefthand_in_fov,
                     'fov_r':  righthand_in_fov,
                     'head_trans4x4_global':head_global_trans_list[0:],
@@ -154,3 +155,6 @@ class AMASS_Dataset(Dataset):
                     'offset': self.offset,
                     'filename': filename
                     }
+            if self.opt.get('shape_estimation'):    # GT body shape for training the shape estimation
+                sample['betas_gt'] = np.repeat(betas[np.newaxis,:16].astype(np.float32), repeats=sample['sparse'].shape[0], axis=0)
+            return sample
