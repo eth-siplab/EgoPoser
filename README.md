@@ -77,7 +77,7 @@ The times are measured on an NVIDIA RTX 4090.
 |---|---|---|---|---|---|---|---|
 | UniEgoMotion | ICCV 2025 | head + video | 88.0 M | 44 min | 0.088 | 0.053 | 0.172 |
 | **EgoPoser** | ECCV 2024 | head + video | 19.8 M | **3 min** | **0.087** | **0.052** | **0.164** |
-| **EgoPoser** | ECCV 2024 | head | **19.3 M** | | 0.090 | 0.057 | 0.197 |
+| **EgoPoser** | ECCV 2024 | head | **19.3 M** | **3 min** | 0.090 | 0.057 | 0.197 |
 
 Contents
 ----------
